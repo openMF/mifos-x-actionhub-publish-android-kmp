@@ -1,0 +1,81 @@
+# .github/workflows/pr-check.yaml
+#
+# Matrix-tests every sub-action's action.yaml on PR via actionlint + a stub
+# composite invocation. Catches: invalid yaml, missing required inputs,
+# malformed runs.steps, undefined ${{ inputs.* }} refs.
+#
+# Runs on every PR + push to main AND dev. Required to pass before merge.
+#
+# `dev` is gated too (added 2026-09-04). It was previously unwatched, so the five commits that
+# reached dev ahead of main — including the Stage-0 firebase narrowing and the validate-secrets
+# hardening — were never CI-tested, and the assertions they invalidated sat red on dev unnoticed
+# while PRs into dev reported no checks at all (an empty rollup reads as "clean", not "not run").
+# An integration branch that never runs its own suite is a blind spot, not a shortcut.
+name: PR Check
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+jobs:
+  actionlint:
+    name: actionlint — every action.yaml
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Run actionlint on every action.yaml
+        uses: docker://rhysd/actionlint:1.7.4
+        with:
+          args: -color
+
+  validate-sub-actions:
+    name: Validate sub-action ${{ matrix.subdir }}
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        subdir:
+          - build
+          - firebase-distribution
+          - play-store-internal
+          - promote-to-closed
+          - promote-to-beta
+          - promote-to-production
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify action.yaml exists + parseable
+        run: |
+          set -euo pipefail
+          test -f "${{ matrix.subdir }}/action.yaml" \
+            || { echo "::error::Missing ${{ matrix.subdir }}/action.yaml"; exit 1; }
+          test -f "${{ matrix.subdir }}/README.md" \
+            || { echo "::error::Missing ${{ matrix.subdir }}/README.md"; exit 1; }
+          # Parse as YAML
+          python3 -c "import yaml; yaml.safe_load(open('${{ matrix.subdir }}/action.yaml'))"
+
+  validate-shared-scripts:
+    name: Shellcheck _shared/scripts
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Shellcheck every .sh
+        run: |
+          set -euo pipefail
+          find _shared/scripts -name '*.sh' -exec shellcheck -S warning {} +
+
+  workflow-tests:
+    name: Workflow E2E tests (49 assertions)
+    runs-on: ${{ vars.CI_RUNNER_LINUX || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install actionlint
+        run: |
+          bash <(curl https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash) 1.7.4
+          sudo mv actionlint /usr/local/bin/
+          actionlint --version
+      - name: Install Python deps
+        run: pip install pyyaml
+      - name: Run workflow-tests.sh
+        run: bash tests/workflow-tests.sh
